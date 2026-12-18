@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ลางานออนไลน์</title>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+body{margin:0;background:#F4F6F5;color:#17211D;font:15px/1.5 system-ui,sans-serif}
+header{background:#0F6B4F;color:#fff;padding:14px 16px}header b{font-size:19px;display:block}
+main{padding:14px;display:flex;flex-direction:column;gap:12px;max-width:520px;margin:auto}
+.card{background:#fff;border:1px solid #DCE3E0;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.num{font-size:24px;font-weight:700;color:#0F6B4F}
+label{font-weight:600;display:flex;flex-direction:column;gap:4px}
+input,select,textarea{font:inherit;min-height:44px;box-sizing:border-box;width:100%;border:1px solid #9AA8A2;border-radius:10px;padding:8px 10px;background:#fff;color:inherit}
+button{font:600 16px system-ui,sans-serif;min-height:48px;border-radius:12px;border:1px solid #0F6B4F;background:#0F6B4F;color:#fff;padding:0 14px}
+button.alt{background:#fff;color:#17211D;border-color:#9AA8A2}button:disabled{opacity:.5}
+#msg{position:fixed;left:12px;right:12px;bottom:12px;background:#17211D;color:#fff;border-radius:10px;padding:12px;display:none}
+</style>
+</head>
+<body>
+<header><b>ลางานออนไลน์</b><span id="who">กำลังโหลด...</span></header>
+<main id="app"></main>
+<div id="msg" role="alert"></div>
+<script>
+// ===== แก้ 2 บรรทัดนี้ =====
+const LIFF_ID = 'ใส่-LIFF-ID';
+const API_URL = 'ใส่-URL-ของ-Apps-Script-ที่ลงท้ายด้วย-/exec';
+
+const app = document.getElementById('app');
+let home;
+
+// สร้างหน้าจอด้วย textContent เสมอ กันสคริปต์แฝงในข้อความ
+function el(tag, props = {}, ...kids) {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k !== null && k !== false && k !== undefined));
+  return n;
+}
+const card = (...k) => el('div', { className: 'card' }, ...k);
+const field = (t, c) => el('label', {}, t, c);
+const btn = (t, fn, alt) => el('button', { type: 'button', textContent: t, className: alt ? 'alt' : '', onclick: fn });
+const thai = s => new Date(s + 'T00:00:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' });
+const range = r => (r.startDate === r.endDate ? thai(r.startDate) : thai(r.startDate) + ' - ' + thai(r.endDate)) +
+  (r.portion === 'AM' ? ' (ครึ่งเช้า)' : r.portion === 'PM' ? ' (ครึ่งบ่าย)' : '');
+const status = r => ({ APPROVED: 'อนุมัติแล้ว', REJECTED: 'ไม่อนุมัติ', CANCELLED: 'ยกเลิกแล้ว' }[r.status] ||
+  (r.twoSteps ? (r.step === 1 ? 'รอหัวหน้าทีม' : 'รอผู้จัดการฝ่าย') : 'รอผู้จัดการฝ่าย'));
+
+function toast(t) {
+  const m = document.getElementById('msg');
+  m.textContent = t; m.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => m.style.display = 'none', 4000);
+}
+
+async function api(action, data) {
+  // ส่งเป็น text/plain เพื่อไม่ให้เบราว์เซอร์ส่ง preflight ที่ Apps Script ไม่รองรับ
+  const res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action, data, idToken: liff.getIDToken() }) });
+  const j = await res.json();
+  if (!j.ok) {
+    if (j.error === 'AUTH') { liff.logout(); liff.login({ redirectUri: location.href }); }
+    throw new Error(j.error === 'AUTH' ? 'กรุณาเข้าสู่ระบบใหม่' : j.error);
+  }
+  return j.data;
+}
+async function run(button, fn) {
+  button.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message); } finally { button.disabled = false; }
+}
+
+async function load() {
+  home = await api('home');
+  if (!home.registered) return showRegister();
+  document.getElementById('who').textContent = [home.name, home.company, home.dept].filter(Boolean).join(' · ');
+  showHome();
+}
+
+function showRegister() {
+  document.getElementById('who').textContent = 'ลงทะเบียนครั้งแรก';
+  const id = el('input', { autocomplete: 'off' }), code = el('input', { inputMode: 'numeric', autocomplete: 'off' });
+  const b = btn('ผูกบัญชี LINE', () => run(b, async () => { await api('register', { empId: id.value, code: code.value }); await load(); }));
+  app.replaceChildren(card(field('รหัสพนักงาน', id), field('รหัสลงทะเบียน 6 หลัก (ขอจาก HR)', code), b));
+}
+
+function showHome() {
+  const kids = [];
+  if (home.todo.length) {
+    kids.push(el('b', { textContent: 'รอคุณอนุมัติ (' + home.todo.length + ')' }));
+    home.todo.forEach(r => kids.push(approveCard(r)));
+  }
+  if (home.canRequest) {
+    const main = ['VACATION', 'PERSONAL', 'SPECIAL', 'SICK'];
+    kids.push(el('b', { textContent: 'วันลาคงเหลือปีนี้' }));
+    kids.push(el('div', { className: 'grid' }, ...home.types.filter(t => main.includes(t.typeId)).map(t =>
+      card(el('div', { className: 'num', textContent: t.left }), el('div', { textContent: t.name })))));
+    kids.push(btn('ยื่นใบลา', showForm));
+    kids.push(el('b', { textContent: 'ใบลาของฉัน' }));
+    if (!home.mine.length) kids.push(card('ยังไม่มีใบลา'));
+    home.mine.forEach(r => {
+      const c = card(el('b', { textContent: r.type + ' · ' + r.days + ' วัน' }), el('div', { textContent: range(r) }),
+        el('div', { textContent: status(r) + (r.note ? ' · ' + r.note : '') }));
+      if (r.status === 'PENDING') {
+        const b = btn('ยกเลิกใบลา', () => {
+          if (confirm('ยกเลิกใบลานี้?')) run(b, async () => { await api('cancel', { reqId: r.reqId }); await load(); });
+        }, true);
+        c.append(b);
+      }
+      kids.push(c);
+    });
+  } else if (!home.todo.length) kids.push(card('ไม่มีใบลารออนุมัติ'));
+  app.replaceChildren(...kids);
+}
+
+function approveCard(r) {
+  const note = el('input', { placeholder: 'หมายเหตุ (ถ้ามี)' });
+  const go = (b, approve) => run(b, async () => {
+    await api('decide', { reqId: r.reqId, approve, note: note.value });
+    toast(approve ? 'อนุมัติแล้ว' : 'บันทึกว่าไม่อนุมัติแล้ว'); await load();
+  });
+  const yes = btn('อนุมัติ', () => go(yes, true));
+  const no = btn('ไม่อนุมัติ', () => { if (confirm('ไม่อนุมัติใบลานี้?')) go(no, false); }, true);
+  return card(el('b', { textContent: r.name + ' · ' + r.dept }),
+    el('div', { textContent: r.type + ' · ' + r.days + ' วัน' }), el('div', { textContent: range(r) }),
+    el('div', { textContent: 'เหตุผล: ' + r.reason }),
+    r.unpaidDays > 0 && el('div', { textContent: 'ไม่รับค่าจ้าง ' + r.unpaidDays + ' วัน' }),
+    r.hasFile && el('div', { textContent: 'มีเอกสารแนบ (HR เปิดดูได้)' }),
+    r.sameDays.length > 0 && el('div', { textContent: 'ลาช่วงเดียวกันในฝ่าย: ' + r.sameDays.join(', ') }),
+    note, yes, no);
+}
+
+function showForm() {
+  const type = el('select', {}, ...home.types.map(t => el('option', { value: t.typeId, textContent: t.name })));
+  const start = el('input', { type: 'date', value: home.today }), end = el('input', { type: 'date', value: home.today });
+  const portion = el('select', {}, ...[['FULL', 'เต็มวัน'], ['AM', 'ครึ่งวันเช้า'], ['PM', 'ครึ่งวันบ่าย']].map(([v, t]) => el('option', { value: v, textContent: t })));
+  const reason = el('textarea', { rows: 3, maxLength: 500 });
+  const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,application/pdf' });
+  const portionField = field('ช่วงเวลา', portion);
+  const sync = () => {
+    const half = home.types.find(t => t.typeId === type.value).halfDay;
+    portionField.style.display = half ? '' : 'none';
+    if (!half) portion.value = 'FULL';
+    if (portion.value !== 'FULL') end.value = start.value;
+    end.disabled = portion.value !== 'FULL';
+    if (end.value < start.value) end.value = start.value;
+  };
+  type.onchange = portion.onchange = start.onchange = sync;
+  const b = btn('ส่งใบลา', () => run(b, async () => {
+    const d = { typeId: type.value, startDate: start.value, endDate: end.value, portion: portion.value, reason: reason.value };
+    const p = await api('preview', d);
+    const warn = p.unpaidDays > 0 ? '\nในนี้ไม่ได้รับค่าจ้าง ' + p.unpaidDays + ' วัน' : '';
+    if (!confirm('ลา ' + p.days + ' วัน' + warn + '\nยืนยันส่งใบลา?')) return;
+    if (file.files[0]) d.file = await readFile(file.files[0]);
+    await api('create', d);
+    toast('ส่งใบลาแล้ว'); await load();
+  }));
+  app.replaceChildren(card(field('ประเภทการลา', type), field('ตั้งแต่วันที่', start), field('ถึงวันที่', end), portionField,
+    field('เหตุผล', reason), field('เอกสารแนบ (JPG, PNG, PDF ไม่เกิน 5 MB)', file), b, btn('ย้อนกลับ', showHome, true)));
+  sync();
+}
+
+function readFile(f) {
+  if (f.size > 5 * 1024 * 1024) throw new Error('ไฟล์ใหญ่เกิน 5 MB');
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok({ type: f.type, base64: r.result.split(',')[1] });
+    r.onerror = () => fail(new Error('อ่านไฟล์ไม่ได้'));
+    r.readAsDataURL(f);
+  });
+}
+
+(async () => {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) return liff.login({ redirectUri: location.href });
+    await load();
+  } catch (e) { document.getElementById('who').textContent = 'เปิดไม่สำเร็จ'; toast(e.message); }
+})();
+</script>
+</body>
+</html>

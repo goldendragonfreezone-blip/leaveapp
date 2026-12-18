@@ -16,6 +16,14 @@ label{font-weight:600;display:flex;flex-direction:column;gap:4px}
 input,select,textarea{font:inherit;min-height:44px;box-sizing:border-box;width:100%;border:1px solid #9AA8A2;border-radius:10px;padding:8px 10px;background:#fff;color:inherit}
 button{font:600 16px system-ui,sans-serif;min-height:48px;border-radius:12px;border:1px solid #0F6B4F;background:#0F6B4F;color:#fff;padding:0 14px}
 button.alt{background:#fff;color:#17211D;border-color:#9AA8A2}button:disabled{opacity:.5}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal .h{text-align:center;font-size:13px;color:#5B6B65;font-weight:600}
+.cal button.day{min-height:52px;padding:2px;border-radius:10px;border:1px solid #DCE3E0;background:#fff;color:#17211D;font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.cal button.day.off{background:#EEF1F0;color:#8A9892}.cal button.day.hol{background:#FDEDEA;color:#A23B2A}
+.cal button.day.sel{border:2px solid #0F6B4F}.cal button.day.today b{text-decoration:underline}
+.badge{background:#0F6B4F;color:#fff;border-radius:10px;font-size:12px;min-width:20px;padding:0 6px;line-height:18px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.muted{color:#5B6B65;font-size:14px}
 #msg{position:fixed;left:12px;right:12px;bottom:12px;background:#17211D;color:#fff;border-radius:10px;padding:12px;display:none}
 </style>
 </head>
@@ -84,6 +92,9 @@ function showRegister() {
 
 function showHome() {
   const kids = [];
+  if (home.isApprover) {
+    kids.push(el('div', { className: 'row' }, btn('ปฏิทินการลา', () => showCalendar(home.today.slice(0, 7))), btn('ประวัติลูกทีม', showTeam, true)));
+  }
   if (home.todo.length) {
     kids.push(el('b', { textContent: 'รอคุณอนุมัติ (' + home.todo.length + ')' }));
     home.todo.forEach(r => kids.push(approveCard(r)));
@@ -125,9 +136,67 @@ function approveCard(r) {
     r.unpaidDays > 0 && el('div', { textContent: 'ไม่รับค่าจ้าง ' + r.unpaidDays + ' วัน' }),
     r.hasFile && el('div', { textContent: 'มีเอกสารแนบ (HR เปิดดูได้)' }),
     r.sameDays.length > 0 && el('div', { textContent: 'ลาช่วงเดียวกันในฝ่าย: ' + r.sameDays.join(', ') }),
+    btn('ดูประวัติการลาของ ' + r.name, () => showHistory(r.empId), true),
     note, yes, no);
 }
 
+
+// ===== ประวัติ / ทีม / ปฏิทิน (สำหรับผู้อนุมัติ) =====
+async function showTeam() {
+  const t = await api('team');
+  app.replaceChildren(el('b', { textContent: 'ประวัติการลาของลูกทีม' }),
+    ...(t.length ? t.map(p => btn(p.name + (p.dept ? ' · ' + p.dept : ''), () => showHistory(p.empId), true)) : [card('ไม่มีลูกทีม')]),
+    btn('ย้อนกลับ', showHome, true));
+}
+
+async function showHistory(empId) {
+  let h;
+  try { h = await api('history', { empId }); } catch (e) { return toast(e.message); }
+  const tiles = el('div', { className: 'grid' }, ...h.tiles.map(t => card(
+    el('b', { textContent: t.name }),
+    el('div', { className: 'num', textContent: t.left === null ? 'ใช้ ' + t.used : t.left }),
+    el('div', { className: 'muted', textContent: t.left === null ? 'วัน (ไม่จำกัด)' : 'เหลือ จากสิทธิ์ ' + t.quota + ' (ใช้ ' + t.used + ')' }))));
+  const list = h.requests.length ? h.requests.map(r => card(
+    el('b', { textContent: r.type + ' · ' + r.days + ' วัน' }), el('div', { textContent: range(r) }),
+    el('div', { className: 'muted', textContent: status(r) }),
+    r.reason && el('div', { className: 'muted', textContent: 'เหตุผล: ' + r.reason }))) : [card('ยังไม่มีประวัติการลา')];
+  app.replaceChildren(el('b', { textContent: h.name + (h.dept ? ' · ' + h.dept : '') }), tiles,
+    el('b', { textContent: 'ประวัติการลา (ล่าสุด 50 รายการ)' }), ...list, btn('ย้อนกลับ', showHome, true));
+  window.scrollTo(0, 0);
+}
+
+const DOW = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+const shiftMonth = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const monthTitle = m => new Date(m + '-01T00:00:00Z').toLocaleDateString('th-TH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+async function showCalendar(month, selected) {
+  let c;
+  try { c = await api('calendar', { month }); } catch (e) { return toast(e.message); }
+  const byDay = {}, hol = {};
+  c.items.forEach(i => i.days.forEach(d => (byDay[d] = byDay[d] || []).push(i)));
+  c.holidays.forEach(h => hol[h.date] = h.name);
+  const sel = selected && selected.slice(0, 7) === month ? selected : (home.today.slice(0, 7) === month ? home.today : month + '-01');
+  const first = new Date(month + '-01T00:00:00Z'), n = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate();
+  const cells = DOW.map(d => el('div', { className: 'h', textContent: d }));
+  for (let i = 0; i < first.getUTCDay(); i++) cells.push(el('div'));
+  for (let d = 1; d <= n; d++) {
+    const ymd = month + '-' + String(d).padStart(2, '0'), cnt = (byDay[ymd] || []).length, dow = (first.getUTCDay() + d - 1) % 7;
+    const b = el('button', { type: 'button', className: 'day' + (hol[ymd] ? ' hol' : dow === 0 ? ' off' : '') + (ymd === sel ? ' sel' : '') + (ymd === home.today ? ' today' : ''),
+      onclick: () => showCalendar(month, ymd) }, el('b', { textContent: String(d) }), cnt ? el('span', { className: 'badge', textContent: String(cnt) }) : null);
+    cells.push(b);
+  }
+  const today = byDay[sel] || [];
+  const dayCards = today.length ? today.map(i => card(
+    el('b', { textContent: i.name + (i.dept ? ' · ' + i.dept : '') }),
+    el('div', { textContent: i.type + (i.portion === 'AM' ? ' (ครึ่งเช้า)' : i.portion === 'PM' ? ' (ครึ่งบ่าย)' : '') }),
+    i.status === 'PENDING' && el('div', { className: 'muted', textContent: 'รออนุมัติ' })))
+    : [card(hol[sel] ? 'วันหยุดบริษัท: ' + hol[sel] : 'ไม่มีผู้ลา')];
+  app.replaceChildren(
+    el('div', { className: 'row' }, btn('‹ ก่อนหน้า', () => showCalendar(shiftMonth(month, -1)), true), btn('ถัดไป ›', () => showCalendar(shiftMonth(month, 1)), true)),
+    el('b', { textContent: monthTitle(month) }), el('div', { className: 'cal' }, ...cells),
+    el('div', { className: 'muted', textContent: 'ตัวเลข = จำนวนคนที่ลา · แดง = วันหยุดบริษัท · เทา = วันอาทิตย์' }),
+    el('b', { textContent: 'วันที่ ' + thai(sel) }), ...dayCards, btn('ย้อนกลับ', showHome, true));
+}
 
 const MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
 // ช่องวันที่แบบ วัน / เดือน / ปี (ปี พ.ศ.) ใช้ .value เป็น YYYY-MM-DD (ค.ศ.) เหมือน input type=date

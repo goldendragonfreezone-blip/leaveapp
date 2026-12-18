@@ -128,9 +128,30 @@ function approveCard(r) {
     note, yes, no);
 }
 
+
+const MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+// ช่องวันที่แบบ วัน / เดือน / ปี (ปี พ.ศ.) ใช้ .value เป็น YYYY-MM-DD (ค.ศ.) เหมือน input type=date
+function dateInput(init) {
+  const y0 = Number(init.slice(0, 4));
+  const opt = (v, t) => el('option', { value: v, textContent: t });
+  const d = el('select', { ariaLabel: 'วัน' }, ...Array.from({ length: 31 }, (_, i) => opt(i + 1, String(i + 1))));
+  const m = el('select', { ariaLabel: 'เดือน' }, ...MONTHS.map((t, i) => opt(i + 1, t)));
+  const y = el('select', { ariaLabel: 'ปี' }, ...[y0 - 1, y0, y0 + 1, y0 + 2].map(v => opt(v, String(v + 543))));
+  const wrap = el('div', { style: 'display:grid;grid-template-columns:1fr 1.3fr 1.5fr;gap:6px' }, d, m, y);
+  const fix = () => { const max = new Date(Number(y.value), Number(m.value), 0).getDate(); if (Number(d.value) > max) d.value = max; };
+  const pad = n => String(n).padStart(2, '0');
+  Object.defineProperty(wrap, 'value', {
+    get() { fix(); return y.value + '-' + pad(m.value) + '-' + pad(d.value); },
+    set(v) { const p = v.split('-'); y.value = Number(p[0]); m.value = Number(p[1]); d.value = Number(p[2]); }
+  });
+  Object.defineProperty(wrap, 'disabled', { set(v) { d.disabled = m.disabled = y.disabled = v; } });
+  wrap.value = init;
+  return wrap;
+}
+
 function showForm() {
   const type = el('select', {}, ...home.types.map(t => el('option', { value: t.typeId, textContent: t.name })));
-  const start = el('input', { type: 'date', value: home.today }), end = el('input', { type: 'date', value: home.today });
+  const start = dateInput(home.today), end = dateInput(home.today);
   const portion = el('select', {}, ...[['FULL', 'เต็มวัน'], ['AM', 'ครึ่งวันเช้า'], ['PM', 'ครึ่งวันบ่าย']].map(([v, t]) => el('option', { value: v, textContent: t })));
   const reason = el('textarea', { rows: 3, maxLength: 500 });
   const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,application/pdf' });
@@ -153,7 +174,7 @@ function showForm() {
     await api('create', d);
     toast('ส่งใบลาแล้ว'); await load();
   }));
-  app.replaceChildren(card(field('ประเภทการลา', type), field('ตั้งแต่วันที่', start), field('ถึงวันที่', end), portionField,
+  app.replaceChildren(card(field('ประเภทการลา', type), field('ตั้งแต่วันที่ (วัน / เดือน / ปี พ.ศ.)', start), field('ถึงวันที่', end), portionField,
     field('เหตุผล', reason), field('เอกสารแนบ (JPG, PNG, PDF ไม่เกิน 5 MB)', file), b, btn('ย้อนกลับ', showHome, true)));
   sync();
 }
